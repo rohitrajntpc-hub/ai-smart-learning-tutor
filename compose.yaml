@@ -1,0 +1,25 @@
+name: ai-smart-learning-tutor
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Run setup-windows.ps1 first}
+      POSTGRES_USER: ${POSTGRES_USER:?Run setup-windows.ps1 first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run setup-windows.ps1 first}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - type: bind
+        source: ./data/postgres
+        target: /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  mail:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:${SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:8025:8025"

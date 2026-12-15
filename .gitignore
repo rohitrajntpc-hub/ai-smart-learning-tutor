@@ -1,0 +1,14 @@
+**/.venv/
+**/node_modules/
+**/dist/
+**/__pycache__/
+**/.pytest_cache/
+**/.vite/
+**/playwright-report/
+**/test-results/
+.env
+.env.*
+!.env.example
+backend/storage/
+backend/logs/
+data/

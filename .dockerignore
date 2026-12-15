@@ -1,0 +1,14 @@
+.git
+.env
+**/.env
+**/.env.*
+frontend
+data
+backend/.venv
+backend/storage
+backend/logs
+backend/tests
+**/__pycache__
+**/.pytest_cache
+work
+outputs

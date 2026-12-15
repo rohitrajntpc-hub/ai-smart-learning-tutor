@@ -1,0 +1,123 @@
+import { expect, test } from '@playwright/test'
+import { fixturePdf } from './fixtures/pdf'
+
+import { registerStudent } from './fixtures/student'
+
+test('the tutor shows a clear setup state without a provider', async ({ page, request, context }) => {
+  await registerStudent(request, context, 'Aman Singh', 'tutor')
+  await page.route('**/api/chat/status', (route) => route.fulfill({
+    json: { tutor_available: false, retrieval_available: false },
+  }))
+  await page.goto('/app/tutor')
+  await expect(page.getByText(/AI provider setup is required/)).toBeVisible()
+  await page.getByRole('textbox', { name: 'Ask the tutor' }).fill('Explain a concept.')
+  await expect(page.getByRole('button', { name: 'Send question' })).toBeDisabled()
+})
+
+test('source search stays separate from sending a custom question', async ({ page, request, context }) => {
+  test.skip(process.env.TUTOR_TEST_AI !== '1', 'Requires the isolated chat provider.')
+  await registerStudent(request, context, 'Aman Singh', 'custom-question')
+  await page.goto('/app/tutor')
+  await page.getByRole('button', { name: 'Choose answer sources' }).click()
+  await page.getByLabel('Answer using').selectOption('selected')
+  const search = page.getByRole('textbox', { name: 'Search answer sources' })
+  await search.fill('gate')
+  await search.press('Enter')
+  const editor = page.getByRole('textbox', { name: 'Ask the tutor' })
+  await expect(editor).toHaveValue('')
+  const send = page.getByRole('button', { name: 'Send question' })
+  await expect(send).toBeDisabled()
+  await expect(page.getByText(/Choose a study source or switch to General knowledge/)).toBeVisible()
+  await page.getByLabel('Answer using').selectOption('general')
+  await editor.fill('What is a telescope?')
+  await expect(send).toBeEnabled()
+  await expect(send).toHaveText('Send')
+  await send.click()
+  await expect(page.getByRole('article', { name: 'Your question' })).toHaveText('What is a telescope?')
+  await expect(page.getByRole('article', { name: 'Tutor answer' })).toBeVisible()
+})
+
+test('a PDF shortcut can answer follow-ups from extracted text without embeddings', async ({ page, request, context }) => {
+  test.skip(process.env.TUTOR_TEST_PDF_FALLBACK !== '1', 'Requires chat enabled with embeddings disabled.')
+  const headers = await registerStudent(request, context, 'Anu Singh', 'pdf-shortcut')
+  const upload = await request.post('/api/documents/upload', {
+    headers, multipart: { file: { name: 'Membrane overview.pdf', mimeType: 'application/pdf',
+      buffer: fixturePdf(['Osmosis moves water through a selective membrane.']) } },
+  })
+  expect(upload.status()).toBe(202)
+  const { id } = await upload.json()
+  await page.goto('/app/documents?id=' + id)
+  await page.getByRole('link', { name: 'Ask about this PDF' }).click()
+  await expect(page.getByRole('textbox', { name: 'Ask the tutor' })).toHaveValue('What are the main ideas in this PDF?')
+  await expect(page.getByText(/while embeddings are unavailable/)).toBeVisible()
+  await page.getByRole('button', { name: 'Send question' }).click()
+  const answers = page.getByRole('article', { name: 'Tutor answer' })
+  await expect(answers.getByRole('link', { name: 'Membrane overview.pdf · Page 1' })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Ask the tutor' }).fill('What moves through the membrane?')
+  await page.getByRole('button', { name: 'Send question' }).click()
+  await expect(answers).toHaveCount(2)
+  await expect(answers.nth(1).getByRole('link', { name: 'Membrane overview.pdf · Page 1' })).toBeVisible()
+})
+
+test('indexed PDF answers open the cited page, and chats support language, history, and feedback', async ({ page, request, context }) => {
+  test.skip(process.env.TUTOR_TEST_AI !== '1', 'Requires the isolated loopback provider fixture.')
+  const headers = await registerStudent(request, context, 'Aman Singh', 'tutor')
+  const uploaded = await request.post('/api/documents/upload', {
+    headers, multipart: { file: { name: 'Cell regulation.pdf', mimeType: 'application/pdf',
+      buffer: fixturePdf(['Photosynthesis allows plants to capture light.', 'Osmosis moves water through a selective membrane.']) } },
+  })
+  expect(uploaded.status()).toBe(202)
+  const { id } = await uploaded.json()
+
+  await page.goto('/app/tutor')
+  await page.getByRole('button', { name: 'Choose answer sources' }).click()
+  await page.getByLabel('Answer using').selectOption('selected')
+  const source = page.getByRole('checkbox', { name: 'Cell regulation.pdf' })
+  await expect(source).toBeEnabled({ timeout: 30_000 })
+  await source.check()
+  await page.getByRole('button', { name: 'Explanation settings' }).click()
+  await page.getByLabel('Language', { exact: true }).selectOption('hi')
+  await page.getByLabel('Explanation', { exact: true }).selectOption('steps')
+  await page.getByRole('textbox', { name: 'Ask the tutor' }).fill('Explain osmosis.')
+  await page.getByRole('button', { name: 'Send question' }).click()
+
+  const answer = page.getByRole('article', { name: 'Tutor answer' })
+  await expect(answer.getByText('From your PDFs')).toBeVisible({ timeout: 25_000 })
+  await expect(answer.getByText(/पानी एक चयनात्मक/)).toBeVisible()
+  const citation = answer.getByRole('link', { name: 'Cell regulation.pdf · Page 2' })
+  await expect(citation).toHaveAttribute('href', '/app/documents?id=' + id + '&page=2')
+  await answer.getByRole('button', { name: 'Helpful answer', exact: true }).click()
+  await expect(answer.getByRole('button', { name: 'Helpful answer', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const conversation = page.url()
+  await answer.getByRole('link', { name: 'Practice this concept' }).click()
+  await expect(page.getByLabel('Questions', { exact: true })).toHaveValue('3')
+  await expect(page.getByText('Practice from Cell regulation.pdf', { exact: false })).toBeVisible()
+  await expect(page.getByLabel('Topic', { exact: false })).toHaveValue('Explain osmosis.')
+  const generated = page.waitForResponse('**/api/quizzes/generate')
+  await page.getByRole('button', { name: 'Generate quiz' }).click()
+  const response = await generated
+  expect(response.request().postDataJSON()).toMatchObject({ source_page: 2, document_id: id, count: 3 })
+  expect(response.status()).toBe(201)
+  await page.goto(conversation)
+  await citation.click()
+  await expect(page.getByText('Osmosis moves water through a selective membrane.')).toBeVisible()
+  await expect(page.getByText('2 / 2')).toBeVisible()
+  await page.goto(conversation)
+  await expect(answer.getByRole('button', { name: 'Helpful answer', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Rename conversation' }).click()
+  await page.getByLabel('Conversation name').fill('Membrane review')
+  await page.getByRole('button', { name: 'Save name' }).click()
+  await expect(page.getByRole('heading', { name: 'Membrane review' })).toBeVisible()
+  const history = page.getByRole('button', { name: 'Show conversations' })
+  if (await history.isVisible()) await history.click()
+  await expect(page.getByRole('button', { name: 'Membrane review' })).toBeVisible()
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await page.getByRole('button', { name: 'Choose answer sources' }).click()
+  await page.getByLabel('Answer using').selectOption('general')
+  await page.getByRole('textbox', { name: 'Ask the tutor' }).fill('What is a telescope?')
+  await page.getByRole('button', { name: 'Send question' }).click()
+  await expect(page.getByRole('article', { name: 'Tutor answer' }).getByText('General knowledge')).toBeVisible()
+  await page.getByRole('button', { name: 'Delete conversation' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete conversation' }).click()
+  await expect(page.getByRole('heading', { name: 'What are you learning today?' })).toBeVisible()
+})

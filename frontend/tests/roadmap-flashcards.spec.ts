@@ -1,0 +1,50 @@
+import { expect, test } from '@playwright/test'
+import { fixturePdf } from './fixtures/pdf'
+import { registerStudent } from './fixtures/student'
+
+test('create a roadmap, edit a task, and preserve its completion', async ({ page, request, context }) => {
+  await registerStudent(request, context, 'Aditi Rao', 'roadmap')
+  await page.goto('/app/roadmap')
+  await page.getByLabel('Study goal', { exact: true }).fill('Review for biology')
+  await page.getByLabel('Subject', { exact: true }).fill('Biology')
+  await page.getByRole('button', { name: 'Generate roadmap' }).click()
+  await expect(page.getByRole('heading', { name: 'Review for biology' })).toBeVisible()
+  await page.getByRole('button', { name: 'Edit Review Biology', exact: true }).first().click()
+  await page.getByLabel('Task name', { exact: true }).fill('Review chapter 2')
+  await page.getByRole('button', { name: 'Save task' }).click()
+  await page.getByRole('checkbox', { name: 'Complete Review chapter 2' }).click()
+  await expect(page.getByRole('checkbox', { name: 'Reopen Review chapter 2' })).toBeChecked()
+  await page.getByRole('button', { name: 'Edit plan' }).click()
+  await page.getByLabel('Minutes per study day', { exact: true }).fill('45')
+  await page.getByRole('button', { name: 'Save plan' }).click()
+  await expect(page.getByText(/45 minutes per study day/)).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'Reopen Review chapter 2' })).toBeChecked()
+  await page.goto('/app')
+  await expect(page.getByRole('heading', { name: 'Upcoming study tasks' })).toBeVisible()
+})
+
+test('flip, favorite, and schedule a PDF flashcard', async ({ page, request, context }) => {
+  test.skip(process.env.TUTOR_TEST_AI !== '1', 'Requires the isolated loopback provider fixture.')
+  const headers = await registerStudent(request, context, 'Aditi Rao', 'cards')
+  const uploaded = await request.post('/api/documents/upload', { headers, multipart: { file: {
+    name: 'Osmosis.pdf', mimeType: 'application/pdf', buffer: fixturePdf(),
+  } } })
+  expect(uploaded.status()).toBe(202)
+  const { id } = await uploaded.json()
+  await page.goto('/app/flashcards')
+  await page.getByRole('button', { name: 'Create deck', exact: true }).click()
+  await expect(page.getByRole('option', { name: 'Osmosis.pdf', exact: true })).toBeEnabled({ timeout: 20000 })
+  await page.getByLabel('Source', { exact: true }).selectOption(id)
+  await page.getByLabel('Topic').fill('Osmosis')
+  await page.getByLabel('Cards', { exact: true }).fill('1')
+  await page.getByRole('button', { name: 'Generate deck', exact: true }).click()
+  await page.getByRole('button', { name: 'Show answer', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Osmosis.pdf · Page 1' })).toBeVisible()
+  await page.getByRole('button', { name: 'Favorite card' }).click()
+  await expect(page.getByRole('button', { name: 'Favorite card' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: /Medium/ }).click()
+  await expect(page.getByText('Next review in 1 day.', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Favorites', exact: true }).click()
+  await page.getByRole('button', { name: 'Review history' }).click()
+  await expect(page.getByRole('region', { name: 'Card review history' })).toContainText('Medium')
+})
